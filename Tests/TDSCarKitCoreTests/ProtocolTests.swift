@@ -125,10 +125,46 @@ final class ProtocolTests: XCTestCase {
             frame.append(UInt8(index % 2 == 0 ? 0x65 : 0x41))
             frame.append(Data(repeating: 0x5a, count: 16 * 1024))
         }
-        let ranges = try AnnexB.unitRanges(in: frame)
+        // Previous implementation: full copy to [UInt8], one Data per NAL, two output copies.
+        func legacy() throws -> Data {
+            let bytes = [UInt8](frame)
+            var starts: [(Int, Int)] = []
+            var i = 0
+            while i + 2 < bytes.count {
+                if bytes[i] == 0, bytes[i + 1] == 0 {
+                    if bytes[i + 2] == 1 { starts.append((i, 3)); i += 3; continue }
+                    if i + 3 < bytes.count, bytes[i + 2] == 0, bytes[i + 3] == 1 { starts.append((i, 4)); i += 4; continue }
+                }
+                i += 1
+            }
+            guard let first = starts.first, bytes.prefix(first.0).allSatisfy({ $0 == 0 }) else {
+                throw ProtocolError.malformed("start code")
+            }
+            var units: [Data] = []
+            for (index, entry) in starts.enumerated() {
+                let begin = entry.0 + entry.1
+                let end = index + 1 < starts.count ? starts[index + 1].0 : bytes.count
+                units.append(Data(bytes[begin..<end]))
+            }
+            var sample = Data()
+            for unit in units { sample.putBE32(UInt32(unit.count)); sample.append(unit) }
+            _ = units.reduce(into: Data()) { $0.append(contentsOf: [0, 0, 0, 1]); $0.append($1) }
+            return sample
+        }
+        // Current implementation: scan ranges, then two preallocated output buffers.
+        func modern() throws -> Data {
+            let ranges = try AnnexB.unitRanges(in: frame)
+            let sample = try AnnexB.lengthPrefixed(ranges, in: frame)
+            _ = try AnnexB.annexB(ranges, in: frame)
+            return sample
+        }
+        _ = try legacy()
+        _ = try modern()
         measure {
-            _ = try? AnnexB.lengthPrefixed(ranges, in: frame)
-            _ = try? AnnexB.annexB(ranges, in: frame)
+            do { _ = try legacy() } catch { XCTFail("legacy pipeline: \(error)") }
+        }
+        measure {
+            do { _ = try modern() } catch { XCTFail("modern pipeline: \(error)") }
         }
     }
     func testAnnexBRangesFollowSliceIndices() throws {
