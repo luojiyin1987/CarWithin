@@ -2,12 +2,13 @@ import Foundation
 
 public enum AnnexB {
     private static let startCode = Data([0, 0, 0, 1])
+    private static let maximumUnitBytes = 8 * 1024 * 1024
 
     /// Ranges of the raw NAL units (without start codes) in `data`.
     /// The ranges use `data`'s indices, so callers can slice the original buffer
     /// instead of copying each NAL unit into a new `Data`.
     public static func unitRanges(in data: Data) throws -> [Range<Int>] {
-        guard data.count <= 8 * 1024 * 1024 else { throw ProtocolError.limitExceeded("video access unit") }
+        guard data.count <= maximumUnitBytes else { throw ProtocolError.limitExceeded("video access unit") }
         let count = data.count
         var starts: [(offset: Int, length: Int)] = []
         data.withUnsafeBytes { raw in
@@ -36,8 +37,18 @@ public enum AnnexB {
         return ranges
     }
 
+    /// Rejects empty ranges and ranges outside `data`'s indices.
+    private static func checkedRange(_ range: Range<Int>, in data: Data) throws -> Range<Int> {
+        guard !range.isEmpty,
+              range.lowerBound >= data.startIndex, range.upperBound <= data.endIndex else {
+            throw ProtocolError.malformed("NAL unit range")
+        }
+        return range
+    }
+
     /// Copies one NAL unit out of `data` as a standalone buffer with a zero-based index.
-    public static func unit(_ range: Range<Int>, in data: Data) -> Data {
+    public static func unit(_ range: Range<Int>, in data: Data) throws -> Data {
+        let range = try checkedRange(range, in: data)
         var result = Data(capacity: range.count)
         result.append(data[range])
         return result
@@ -45,13 +56,13 @@ public enum AnnexB {
 
     /// Splits complete Annex-B access units into raw NAL units (without start codes).
     public static func units(in data: Data) throws -> [Data] {
-        try unitRanges(in: data).map { unit($0, in: data) }
+        try unitRanges(in: data).map { try unit($0, in: data) }
     }
 
     public static func lengthPrefixed(_ units: [Data]) throws -> Data {
         var capacity = 0
         for unit in units {
-            guard !unit.isEmpty, unit.count <= 8 * 1024 * 1024 else { throw ProtocolError.malformed("NAL unit size") }
+            guard !unit.isEmpty, unit.count <= maximumUnitBytes else { throw ProtocolError.malformed("NAL unit size") }
             capacity += 4 + unit.count
         }
         var result = Data()
@@ -66,7 +77,8 @@ public enum AnnexB {
     public static func lengthPrefixed(_ ranges: [Range<Int>], in data: Data) throws -> Data {
         var capacity = 0
         for range in ranges {
-            guard !range.isEmpty, range.count <= 8 * 1024 * 1024 else { throw ProtocolError.malformed("NAL unit size") }
+            let range = try checkedRange(range, in: data)
+            guard range.count <= maximumUnitBytes else { throw ProtocolError.malformed("NAL unit size") }
             capacity += 4 + range.count
         }
         var result = Data()
@@ -78,9 +90,13 @@ public enum AnnexB {
     }
 
     /// Builds an Annex-B byte stream from `ranges` in one allocation.
-    public static func annexB(_ ranges: [Range<Int>], in data: Data) -> Data {
+    public static func annexB(_ ranges: [Range<Int>], in data: Data) throws -> Data {
         var capacity = 0
-        for range in ranges { capacity += 4 + range.count }
+        for range in ranges {
+            let range = try checkedRange(range, in: data)
+            guard range.count <= maximumUnitBytes else { throw ProtocolError.malformed("NAL unit size") }
+            capacity += 4 + range.count
+        }
         var result = Data()
         result.reserveCapacity(capacity)
         for range in ranges {

@@ -60,16 +60,76 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(ranges.map { frame[$0] }, [Data([0x67, 2]), Data([0x68, 3])])
         XCTAssertEqual(try AnnexB.lengthPrefixed(ranges, in: frame),
                        Data([0, 0, 0, 2, 0x67, 2, 0, 0, 0, 2, 0x68, 3]))
-        XCTAssertEqual(AnnexB.annexB(ranges, in: frame),
+        XCTAssertEqual(try AnnexB.annexB(ranges, in: frame),
                        Data([0, 0, 0, 1, 0x67, 2, 0, 0, 0, 1, 0x68, 3]))
         XCTAssertThrowsError(try AnnexB.lengthPrefixed([6..<6], in: frame))
+    }
+    func testAnnexBRejectsOutOfBoundsRanges() throws {
+        let data = Data([0, 0, 0, 1, 0x41, 1])
+        XCTAssertThrowsError(try AnnexB.unit(0..<99, in: data))
+        XCTAssertThrowsError(try AnnexB.unit(6..<6, in: data))
+        XCTAssertThrowsError(try AnnexB.lengthPrefixed([0..<99], in: data))
+        XCTAssertThrowsError(try AnnexB.annexB([0..<99], in: data))
+        let slice = data[2...]
+        let firstTwo = slice.startIndex..<slice.index(slice.startIndex, offsetBy: 2)
+        XCTAssertEqual(try AnnexB.unit(firstTwo, in: slice), Data([0, 1]))
+        XCTAssertThrowsError(try AnnexB.unit(slice.endIndex..<(slice.endIndex + 1), in: slice))
+    }
+    func testWebSocketFrameHeaderLengthBoundaries() {
+        XCTAssertEqual(WebSocketFraming.header(opcode: 2, payloadLength: 0), Data([0x82, 0x00]))
+        XCTAssertEqual(WebSocketFraming.header(opcode: 2, payloadLength: 125), Data([0x82, 0x7D]))
+        XCTAssertEqual(WebSocketFraming.header(opcode: 2, payloadLength: 126), Data([0x82, 0x7E, 0x00, 0x7E]))
+        XCTAssertEqual(WebSocketFraming.header(opcode: 2, payloadLength: 65_535), Data([0x82, 0x7E, 0xFF, 0xFF]))
+        XCTAssertEqual(WebSocketFraming.header(opcode: 2, payloadLength: 65_536),
+                       Data([0x82, 0x7F, 0, 0, 0, 0, 0, 0x01, 0x00, 0x00]))
+        for length in [0, 1, 125, 126, 127, 65_534, 65_535, 65_536, 1_000_000] {
+            XCTAssertEqual(WebSocketFraming.header(opcode: 2, payloadLength: length).count,
+                           WebSocketFraming.headerSize(for: length))
+        }
+    }
+    func testWebSocketFrameHeaderMatchesLegacyEncoding() {
+        func legacy(opcode: UInt8, payloadLength: Int) -> Data {
+            var frame = Data([0x80 | opcode])
+            if payloadLength < 126 { frame.append(UInt8(payloadLength)) }
+            else if payloadLength <= 65_535 {
+                frame.append(126)
+                frame.append(UInt8(truncatingIfNeeded: payloadLength >> 8))
+                frame.append(UInt8(truncatingIfNeeded: payloadLength))
+            } else {
+                frame.append(127)
+                for shift in stride(from: 56, through: 0, by: -8) {
+                    frame.append(UInt8(truncatingIfNeeded: UInt64(payloadLength) >> shift))
+                }
+            }
+            return frame
+        }
+        for length in Array(0..<200) + [65_000, 65_534, 65_535, 65_536, 65_537, 1_000_000] {
+            XCTAssertEqual(WebSocketFraming.header(opcode: 2, payloadLength: length),
+                           legacy(opcode: 2, payloadLength: length))
+        }
+    }
+    func testAnnexBConversionBenchmark() throws {
+        guard ProcessInfo.processInfo.environment["CARWITHIN_BENCHMARK"] == "1" else {
+            throw XCTSkip("set CARWITHIN_BENCHMARK=1 to run the benchmark")
+        }
+        var frame = Data()
+        for index in 0..<120 {
+            frame.append(contentsOf: [0, 0, 0, 1])
+            frame.append(UInt8(index % 2 == 0 ? 0x65 : 0x41))
+            frame.append(Data(repeating: 0x5a, count: 16 * 1024))
+        }
+        let ranges = try AnnexB.unitRanges(in: frame)
+        measure {
+            _ = try? AnnexB.lengthPrefixed(ranges, in: frame)
+            _ = try? AnnexB.annexB(ranges, in: frame)
+        }
     }
     func testAnnexBRangesFollowSliceIndices() throws {
         let padded = Data([0xff]) + Data([0, 0, 1, 0x41, 1, 0, 0, 0, 1, 0x42, 2])
         let slice = padded[1...]
         let ranges = try AnnexB.unitRanges(in: slice)
         XCTAssertEqual(ranges.map { slice[$0] }, [Data([0x41, 1]), Data([0x42, 2])])
-        XCTAssertEqual(AnnexB.annexB(ranges, in: slice),
+        XCTAssertEqual(try AnnexB.annexB(ranges, in: slice),
                        Data([0, 0, 0, 1, 0x41, 1, 0, 0, 0, 1, 0x42, 2]))
     }
     func testVideoCodecClassifiesFirstByte() {

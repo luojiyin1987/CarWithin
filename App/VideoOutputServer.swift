@@ -499,15 +499,20 @@ final class VideoOutputServer {
         picture.reserveCapacity(ranges.count)
         var changed = false
         var keyframe = false
-        for range in ranges {
-            let first = accessUnit[range.lowerBound]
-            if codec.parameterSet(firstByte: first) != nil {
-                // Parameter sets are rare and kept, so copy just this NAL out of the frame.
-                if parameters.absorb(AnnexB.unit(range, in: accessUnit)) { changed = true }
-                continue
+        do {
+            for range in ranges {
+                let first = accessUnit[range.lowerBound]
+                if codec.parameterSet(firstByte: first) != nil {
+                    // The copy is tiny and keeps parameter sets independent of the frame buffer.
+                    if parameters.absorb(try AnnexB.unit(range, in: accessUnit)) { changed = true }
+                    continue
+                }
+                if codec.isRandomAccess(firstByte: first) { keyframe = true }
+                picture.append(range)
             }
-            if codec.isRandomAccess(firstByte: first) { keyframe = true }
-            picture.append(range)
+        } catch {
+            onLog?(CWL("浏览器输出忽略了无效视频数据：{1}", [String(describing: error.localizedDescription)]))
+            return
         }
         if changed, parameters.isComplete {
             let previous = format?.codecString
@@ -531,7 +536,9 @@ final class VideoOutputServer {
             if event == .keyframeNeeded { onKeyframeRequest?(CWL("AirPlay 分段")) }
             return
         }
-        let annexB = AnnexB.annexB(picture, in: accessUnit)
+        let annexB: Data
+        do { annexB = try AnnexB.annexB(picture, in: accessUnit) }
+        catch { onLog?(CWL("视频帧转换失败：{1}", [String(describing: error.localizedDescription)])); return }
         let frame = Frame(annexB: annexB, sample: sample, keyframe: keyframe, arrivalUs: Self.nowUs())
         cache(frame)
         for client in Array(clients.values) { deliver(frame, to: client) }
@@ -660,30 +667,11 @@ final class VideoOutputServer {
     private func sendWebSocket(_ header: Data, payload: Data, opcode: UInt8, to client: Client) {
         guard clients[client.id] != nil else { return }
         let length = header.count + payload.count
-        var frame = Data(capacity: Self.webSocketHeaderSize(for: length) + length)
-        Self.appendWebSocketHeader(opcode: opcode, payloadLength: length, to: &frame)
+        var frame = Data(capacity: WebSocketFraming.headerSize(for: length) + length)
+        WebSocketFraming.appendHeader(opcode: opcode, payloadLength: length, to: &frame)
         frame.append(header)
         frame.append(payload)
         send(frame, to: client)
-    }
-
-    private static func webSocketHeaderSize(for length: Int) -> Int {
-        if length < 126 { return 2 }
-        if length <= 65_535 { return 4 }
-        return 10
-    }
-
-    private static func appendWebSocketHeader(opcode: UInt8, payloadLength length: Int, to frame: inout Data) {
-        frame.append(0x80 | opcode)
-        if length < 126 { frame.append(UInt8(length)) }
-        else if length <= 65_535 {
-            frame.append(126)
-            frame.append(UInt8(truncatingIfNeeded: length >> 8))
-            frame.append(UInt8(truncatingIfNeeded: length))
-        } else {
-            frame.append(127)
-            for shift in stride(from: 56, through: 0, by: -8) { frame.append(UInt8(truncatingIfNeeded: UInt64(length) >> shift)) }
-        }
     }
 
     private func send(_ data: Data, to client: Client) {
