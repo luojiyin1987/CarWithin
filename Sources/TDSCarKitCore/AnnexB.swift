@@ -37,12 +37,13 @@ public enum AnnexB {
         return ranges
     }
 
-    /// Rejects empty ranges and ranges outside `data`'s indices.
+    /// Rejects empty, out-of-bounds, or oversized ranges.
     private static func checkedRange(_ range: Range<Int>, in data: Data) throws -> Range<Int> {
         guard !range.isEmpty,
               range.lowerBound >= data.startIndex, range.upperBound <= data.endIndex else {
             throw ProtocolError.malformed("NAL unit range")
         }
+        guard range.count <= maximumUnitBytes else { throw ProtocolError.malformed("NAL unit size") }
         return range
     }
 
@@ -78,7 +79,6 @@ public enum AnnexB {
         var capacity = 0
         for range in ranges {
             let range = try checkedRange(range, in: data)
-            guard range.count <= maximumUnitBytes else { throw ProtocolError.malformed("NAL unit size") }
             capacity += 4 + range.count
         }
         var result = Data()
@@ -94,7 +94,6 @@ public enum AnnexB {
         var capacity = 0
         for range in ranges {
             let range = try checkedRange(range, in: data)
-            guard range.count <= maximumUnitBytes else { throw ProtocolError.malformed("NAL unit size") }
             capacity += 4 + range.count
         }
         var result = Data()

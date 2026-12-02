@@ -75,6 +75,13 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(try AnnexB.unit(firstTwo, in: slice), Data([0, 1]))
         XCTAssertThrowsError(try AnnexB.unit(slice.endIndex..<(slice.endIndex + 1), in: slice))
     }
+    func testAnnexBRejectsOversizedUnitRange() {
+        let data = Data(repeating: 0, count: 8 * 1024 * 1024 + 1)
+        let full = data.startIndex..<data.endIndex
+        XCTAssertThrowsError(try AnnexB.unit(full, in: data))
+        XCTAssertThrowsError(try AnnexB.lengthPrefixed([full], in: data))
+        XCTAssertThrowsError(try AnnexB.annexB([full], in: data))
+    }
     func testWebSocketFrameHeaderLengthBoundaries() {
         XCTAssertEqual(WebSocketFraming.header(opcode: 2, payloadLength: 0), Data([0x82, 0x00]))
         XCTAssertEqual(WebSocketFraming.header(opcode: 2, payloadLength: 125), Data([0x82, 0x7D]))
