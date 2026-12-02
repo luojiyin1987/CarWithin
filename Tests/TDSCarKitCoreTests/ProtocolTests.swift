@@ -53,6 +53,35 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(try AnnexB.lengthPrefixed(units), Data([0, 0, 0, 2, 0x67, 2, 0, 0, 0, 2, 0x68, 3]))
         XCTAssertThrowsError(try AnnexB.units(in: Data([0, 0, 1])))
     }
+    func testAnnexBRangesAvoidPerUnitCopies() throws {
+        let frame = Data([0, 0, 0, 1, 0x67, 2, 0, 0, 1, 0x68, 3])
+        let ranges = try AnnexB.unitRanges(in: frame)
+        XCTAssertEqual(ranges, [4..<6, 9..<11])
+        XCTAssertEqual(ranges.map { frame[$0] }, [Data([0x67, 2]), Data([0x68, 3])])
+        XCTAssertEqual(try AnnexB.lengthPrefixed(ranges, in: frame),
+                       Data([0, 0, 0, 2, 0x67, 2, 0, 0, 0, 2, 0x68, 3]))
+        XCTAssertEqual(AnnexB.annexB(ranges, in: frame),
+                       Data([0, 0, 0, 1, 0x67, 2, 0, 0, 0, 1, 0x68, 3]))
+        XCTAssertThrowsError(try AnnexB.lengthPrefixed([6..<6], in: frame))
+    }
+    func testAnnexBRangesFollowSliceIndices() throws {
+        let padded = Data([0xff]) + Data([0, 0, 1, 0x41, 1, 0, 0, 0, 1, 0x42, 2])
+        let slice = padded[1...]
+        let ranges = try AnnexB.unitRanges(in: slice)
+        XCTAssertEqual(ranges.map { slice[$0] }, [Data([0x41, 1]), Data([0x42, 2])])
+        XCTAssertEqual(AnnexB.annexB(ranges, in: slice),
+                       Data([0, 0, 0, 1, 0x41, 1, 0, 0, 0, 1, 0x42, 2]))
+    }
+    func testVideoCodecClassifiesFirstByte() {
+        XCTAssertEqual(VideoCodec.h264.nalType(firstByte: 0x65), 5)
+        XCTAssertTrue(VideoCodec.h264.isRandomAccess(firstByte: 0x65))
+        XCTAssertFalse(VideoCodec.h264.isRandomAccess(firstByte: 0x41))
+        XCTAssertNotNil(VideoCodec.h264.parameterSet(firstByte: 0x67))
+        XCTAssertNil(VideoCodec.h264.parameterSet(firstByte: 0x41))
+        XCTAssertEqual(VideoCodec.h265.nalType(firstByte: 0x40), 32)
+        XCTAssertNotNil(VideoCodec.h265.parameterSet(firstByte: 0x40))
+        XCTAssertTrue(VideoCodec.h265.isRandomAccess(firstByte: 0x26))
+    }
     func testLocalIdentityMatchesCertificateAndSigns() throws {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".local/Identity")
         guard FileManager.default.fileExists(atPath: folder.appendingPathComponent("private.x963").path) else {
